@@ -232,6 +232,7 @@ mod tests {
                     session_id: uuid::Uuid::nil(),
                     project_name: None,
                     snippet: format!("s{i}"),
+                    message_id: None,
                 })
                 .collect(),
             semantic_skipped: None,

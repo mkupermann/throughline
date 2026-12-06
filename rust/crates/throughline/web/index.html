@@ -1037,6 +1037,19 @@ td.td-id, td.td-num, td.td-date {
 }
 .msg.open pre { max-height: none; }
 .msg.msg-tool:not(.open) pre { max-height: 4.8em; overflow: hidden; }
+/* The message a search hit or a cited source points to. */
+.msg.msg-focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);
+  scroll-margin-top: 96px;
+}
+.msg mark.msg-hit {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--text);
+  border-radius: 3px;
+  padding: 0 1px;
+  scroll-margin-top: 140px;
+}
 .msg-toggle { min-height: 28px; padding: 0 var(--space-2); font-size: var(--text-xs); }
 .role-pill {
   padding: 0 var(--space-2);
@@ -3332,6 +3345,7 @@ body[data-account-role="editor"] [data-min-role="admin"] { display: none !import
       "detail.collapse": "Collapse",
       "detail.loading": "Loading session…",
       "detail.loadingAnnounce": "Loading session",
+      "detail.jumpedToHit": "Jumped to the cited message",
       "detail.messages": "message",
       "detail.messages.many": "messages",
       "detail.couldNotLoad": "Could not load session",
@@ -4121,6 +4135,7 @@ body[data-account-role="editor"] [data-min-role="admin"] { display: none !import
       "detail.collapse": "Zuklappen",
       "detail.loading": "Sitzung wird geladen…",
       "detail.loadingAnnounce": "Sitzung wird geladen",
+      "detail.jumpedToHit": "Zur zitierten Nachricht gesprungen",
       "detail.message": "Nachricht",
       "detail.messages": "Nachrichten",
       "detail.couldNotLoad": "Sitzung konnte nicht geladen werden",
@@ -5015,7 +5030,12 @@ body[data-account-role="editor"] [data-min-role="admin"] { display: none !import
 
   function bindRows(container) {
     container.querySelectorAll(".row[data-id]").forEach((el) => {
-      const open = () => openDetail(el.getAttribute("data-id"));
+      // A row that names a message (search hit, cited source) opens the
+      // session at that message instead of at the top.
+      const msg = Number(el.getAttribute("data-msg")) || 0;
+      const title = el.querySelector(".row-title");
+      const focus = msg ? { msg, snippet: title ? title.textContent : "" } : null;
+      const open = () => openDetail(el.getAttribute("data-id"), focus);
       el.addEventListener("click", open);
       if (el.tagName !== "BUTTON") {
         el.addEventListener("keydown", (e) => {
@@ -5434,13 +5454,15 @@ body[data-account-role="editor"] [data-min-role="admin"] { display: none !import
   }
 
   // --- detail --------------------------------------------------
-  async function openDetail(id) {
+  /** focus: { msg, snippet } opens the session at that message. */
+  async function openDetail(id, focus) {
     if (current !== "detail" && current !== "msg") previous = current;
     showView("detail");
     state.detailOpen = new Set();
-    // Deep link: #session/<id> without firing hashchange.
-    if (location.hash !== "#session/" + id) {
-      try { history.pushState(null, "", "#session/" + id); } catch {}
+    // Deep link: #session/<id>[/m/<message id>] without firing hashchange.
+    const hash = "#session/" + id + (focus && focus.msg ? "/m/" + focus.msg : "");
+    if (location.hash !== hash) {
+      try { history.pushState(null, "", hash); } catch {}
     }
     const list = $("detail-messages");
     $("detail-title").textContent = t("detail.loading");
@@ -5460,7 +5482,8 @@ body[data-account-role="editor"] [data-min-role="admin"] { display: none !import
         (c.model ? " · " + escapeHtml(c.model) : "") +
         " · " + fmtDateTime(c.started_at) +
         " · " + c.messages.length + " " + plural(c.messages.length, t("p.message"), t("p.messages"));
-      renderMessages();
+      if (focus && focus.msg) focusMessage(focus.msg, focus.snippet);
+      else renderMessages();
     } catch (e) {
       list.innerHTML = emptyBox(
         t("detail.couldNotLoad"),
@@ -5469,6 +5492,59 @@ body[data-account-role="editor"] [data-min-role="admin"] { display: none !import
       );
       announce(t("detail.couldNotLoad"));
     }
+  }
+
+  /**
+   * Show message `msgId` of the open session: make its role visible, open it
+   * in full, scroll it to the middle of the view and mark where `snippet`
+   * starts in its text. Falls back to the plain list when the session does
+   * not hold that message.
+   */
+  function focusMessage(msgId, snippet) {
+    const c = state.detail;
+    const m = c && (c.messages || []).find((x) => Number(x.id) === Number(msgId));
+    if (!m) { renderMessages(); return; }
+    if (!state.detailRoles.has(m.role)) {
+      const roles = m.role === "tool" || m.role === "tool_result" ? ["tool", "tool_result"] : [m.role];
+      roles.forEach((r) => state.detailRoles.add(r));
+      const btn = document.querySelector('[data-role="' + (roles.length > 1 ? "tool" : m.role) + '"].togglable');
+      if (btn) btn.setAttribute("aria-pressed", "true");
+    }
+    state.detailOpen.add(m.id);
+    renderMessages();
+    const art = $("detail-messages").querySelector('.msg[data-msg-id="' + Number(m.id) + '"]');
+    if (!art) return;
+    art.classList.add("msg-focus");
+    art.setAttribute("tabindex", "-1");
+    const mark = markSnippet(art.querySelector("pre"), snippet);
+    const target = mark || art;
+    target.scrollIntoView({ block: "center", behavior: "smooth" });
+    try { art.focus({ preventScroll: true }); } catch {}
+    announce(t("detail.jumpedToHit"));
+  }
+
+  /** Wrap the first place `snippet` occurs in `pre` in a <mark>; returns it. */
+  function markSnippet(pre, snippet) {
+    if (!pre || !snippet) return null;
+    const text = pre.textContent;
+    // Snippets are trimmed and may carry ellipses or collapsed whitespace:
+    // match on the first words, whitespace-insensitive, case-insensitive.
+    const words = snippet.replace(/[…]/g, " ").replace(/^[^\p{L}\p{N}]+/u, "")
+      .trim().split(/\s+/).filter(Boolean).slice(0, 8);
+    while (words.length) {
+      const re = new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+"), "i");
+      const hit = re.exec(text);
+      if (hit) {
+        pre.innerHTML =
+          escapeHtml(text.slice(0, hit.index)) +
+          '<mark class="msg-hit">' + escapeHtml(hit[0]) + "</mark>" +
+          escapeHtml(text.slice(hit.index + hit[0].length));
+        return pre.querySelector("mark.msg-hit");
+      }
+      words.pop();
+      if (words.length < 3) break; // too short to be a reliable anchor
+    }
+    return null;
   }
 
   function roleLabel(role) {
@@ -5651,7 +5727,10 @@ body[data-account-role="editor"] [data-min-role="admin"] { display: none !import
         return (
           // Notes and instructions without a source session open nothing.
           (h.conversation_id > 0
-            ? '<div class="row" data-id="' + h.conversation_id + '" data-created-at="' + escapeHtml(h.created_at || "") + '" role="button" tabindex="0">' +
+            ? '<div class="row" data-id="' + h.conversation_id + '"' +
+              // Message hits jump to the message; notes and instructions carry another id.
+              ((h.kind === "lexical" || h.kind === "semantic") && h.message_id ? ' data-msg="' + Number(h.message_id) + '"' : "") +
+              ' data-created-at="' + escapeHtml(h.created_at || "") + '" role="button" tabindex="0">' +
               '<div class="row-id">#' + h.conversation_id + "</div>"
             : '<div class="row" data-created-at="' + escapeHtml(h.created_at || "") + '">' +
               '<div class="row-id">–</div>') +
@@ -6136,7 +6215,8 @@ body[data-account-role="editor"] [data-min-role="admin"] { display: none !import
       }
       sources.forEach((s, i) => {
         html +=
-          '<button class="row" type="button" data-id="' + escapeHtml(String(s.conversation_id || s.id || "")) + '">' +
+          '<button class="row" type="button" data-id="' + escapeHtml(String(s.conversation_id || s.id || "")) + '"' +
+          (s.message_id ? ' data-msg="' + Number(s.message_id) + '"' : "") + ">" +
           '<div class="row-id">[' + (i + 1) + "]</div>" +
           '<div><span class="chip">' + escapeHtml(s.project_name || "-") + "</span></div>" +
           '<div class="row-main"><div class="row-title">' + escapeHtml(s.snippet || "") + "</div></div>" +
@@ -8836,17 +8916,19 @@ body[data-account-role="editor"] [data-min-role="admin"] { display: none !import
     // Deep-links: open the main view named in the URL hash (boot + later hash changes).
     window.addEventListener("hashchange", () => {
       const name = (location.hash || "").replace(/^#/, "");
-      const sm = /^session\/(\d+)$/.exec(name);
+      const sm = /^session\/(\d+)(?:\/m\/(\d+))?$/.exec(name);
       if (sm) {
-        if (!(current === "detail" && state.detail && String(state.detail.id) === sm[1])) openDetail(Number(sm[1]));
+        const sameSession = current === "detail" && state.detail && String(state.detail.id) === sm[1];
+        if (sm[2] && sameSession) focusMessage(Number(sm[2]), "");
+        else if (!sameSession) openDetail(Number(sm[1]), sm[2] ? { msg: Number(sm[2]), snippet: "" } : null);
         return;
       }
       if (name && name !== current && MAIN_VIEWS.indexOf(name) >= 0) openView(name);
     });
     {
       const bootView = (location.hash || "").replace(/^#/, "");
-      const bm = /^session\/(\d+)$/.exec(bootView);
-      if (bm) openDetail(Number(bm[1]));
+      const bm = /^session\/(\d+)(?:\/m\/(\d+))?$/.exec(bootView);
+      if (bm) openDetail(Number(bm[1]), bm[2] ? { msg: Number(bm[2]), snippet: "" } : null);
       else if (MAIN_VIEWS.indexOf(bootView) >= 0) openView(bootView);
     }
     announce(t("ready"));

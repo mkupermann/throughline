@@ -32,6 +32,18 @@ pub struct SourceRef {
     pub session_id: uuid::Uuid,
     pub project_name: Option<String>,
     pub snippet: String,
+    /// The cited message, so a client can open the session at it. Only for
+    /// message hits: a memory or instruction hit keeps its own id elsewhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<i64>,
+}
+
+/// The message a hit cites, when the hit is a message (lexical or semantic).
+fn cited_message(h: &SearchHit) -> Option<i64> {
+    match h.kind {
+        "lexical" | "semantic" => h.message_id,
+        _ => None,
+    }
 }
 
 /// Build excerpt text with [n] citation labels from hits.
@@ -44,6 +56,7 @@ fn build_excerpts(hits: &[SearchHit]) -> (String, Vec<SourceRef>) {
             session_id: h.session_id,
             project_name: h.project_name.clone(),
             snippet: h.snippet.clone(),
+            message_id: cited_message(h),
         });
         excerpts.push_str(&format!(
             "[{}] ({} | {}) {}\n",
@@ -213,6 +226,34 @@ mod tests {
         assert!(excerpts.contains("[1]"));
         assert!(excerpts.contains("[2]"));
         assert!(excerpts.contains("we chose postgres"));
+        // Memory hits carry a note id, not a message: no jump target.
+        assert!(sources.iter().all(|s| s.message_id.is_none()));
+    }
+
+    #[test]
+    fn message_hits_name_the_cited_message() {
+        let hit = |kind: &'static str, id: i64| SearchHit {
+            message_id: Some(id),
+            conversation_id: 10,
+            session_id: uuid::Uuid::nil(),
+            project_name: None,
+            source_tool: None,
+            role: "assistant".into(),
+            snippet: "s".into(),
+            created_at: chrono::Utc::now(),
+            score: 0.5,
+            kind,
+        };
+        let (_, sources) = build_excerpts(&[
+            hit("lexical", 7),
+            hit("semantic", 8),
+            hit("instruction", 9),
+            hit("config", 10),
+        ]);
+        let ids: Vec<_> = sources.iter().map(|s| s.message_id).collect();
+        assert_eq!(ids, vec![Some(7), Some(8), None, None]);
+        let json = serde_json::to_value(&sources[2]).unwrap();
+        assert!(json.get("message_id").is_none(), "absent, not null");
     }
 
     #[test]
@@ -223,12 +264,14 @@ mod tests {
                 session_id: uuid::Uuid::nil(),
                 project_name: Some("p".into()),
                 snippet: "first".into(),
+                message_id: Some(5),
             },
             SourceRef {
                 conversation_id: 2,
                 session_id: uuid::Uuid::nil(),
                 project_name: None,
                 snippet: "second".into(),
+                message_id: None,
             },
         ];
         let a = fail_soft_listing(&sources, "gpt-4", Some("rate limit"));
