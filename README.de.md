@@ -409,5 +409,3 @@ Reproduzierbare Fehler melde über [GitHub Issues](https://github.com/mkupermann
 ## Lizenz
 
 [Apache 2.0](LICENSE). Selbst hosten, selbst prüfen, selbst anpassen. Die Lizenz enthält eine ausdrückliche Patentlizenz für alles, was hier beigetragen wird.
-
-Deine KI-Arbeit soll sich verzinsen. Nicht verdunsten.

@@ -409,5 +409,3 @@ Report reproducible bugs through [GitHub Issues](https://github.com/mkupermann/t
 ## License
 
 [Apache 2.0](LICENSE). Self-host it, inspect it, adapt it. The license carries an explicit patent grant for everything contributed here.
-
-Your AI work should compound. Not evaporate.
